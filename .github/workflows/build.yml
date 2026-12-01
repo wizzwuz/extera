@@ -21,11 +21,19 @@ jobs:
       - name: Free disk space and add 10 GB swap
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo swapoff -a || true
+          sudo rm -f /swapfile
           sudo fallocate -l 10G /swapfile
           sudo chmod 600 /swapfile
           sudo mkswap /swapfile
           sudo swapon /swapfile
           df -h
+          free -h
+
+      - name: Configure git identity for StGit
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@localhost"
 
       - name: Checkout entinyGram/android
         uses: actions/checkout@v4
@@ -54,6 +62,7 @@ jobs:
           java-version: "21"
 
       - name: Setup Python 3.11 (for Chaquopy)
+        id: setup-python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -65,15 +74,18 @@ jobs:
 
       - name: Setup Android SDK, NDK, and CMake
         uses: android-actions/setup-android@v3
-        with:
-          packages: >
-            platforms;android-35
-            platforms;android-36
-            build-tools;35.0.0
-            build-tools;36.0.0
-            cmake;3.22.1
-            cmake;3.31.6
-            ndk;27.2.12479018
+
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager \
+            "platforms;android-35" \
+            "platforms;android-36" \
+            "build-tools;35.0.0" \
+            "build-tools;36.0.0" \
+            "cmake;3.22.1" \
+            "cmake;3.31.6" \
+            "ndk;27.2.12479018"
 
       - name: Install JS dependencies and prepare worktree
         run: |
@@ -99,15 +111,21 @@ jobs:
         env:
           INU_BUILD_TYPE: release
           ABI_FILTERS: ${{ inputs.abi }}
-          CHAQUOPY_BUILD_PYTHON: python3.11
+          CHAQUOPY_BUILD_PYTHON: ${{ steps.setup-python.outputs.python-path }}
         run: |
           bun extera-plugins/build.ts
 
       - name: Ensure APK is signed and installable
         run: |
           APK_PATH=$(find worktree/TMessagesProj_App/build/outputs/apk -name "*.apk" | head -n 1)
+          if [ -z "$APK_PATH" ]; then
+            echo "No APK found in worktree/TMessagesProj_App/build/outputs/apk"
+            exit 1
+          fi
+
           OUT_APK="entinyGram-extera-release-${{ inputs.abi }}.apk"
-          BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          ANDROID_SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          BUILD_TOOLS="$ANDROID_SDK/build-tools/35.0.0"
 
           if "$BUILD_TOOLS/apksigner" verify "$APK_PATH" >/dev/null 2>&1; then
             cp "$APK_PATH" "$OUT_APK"
